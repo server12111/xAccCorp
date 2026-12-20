@@ -8,8 +8,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from .. import config, db
-from ..keyboards import back_menu, main_menu, subscribe_kb
+from .. import db
+from ..keyboards import back_menu, cancel_menu, main_menu, subscribe_kb, support_menu
 from ..logs import notify, user_line
 from ..texts import START_TEXT, rules_text, subscribe_text, support_text
 from ..utils import check_subscription, edit_or_answer, is_admin, notify_admins
@@ -27,9 +27,10 @@ async def cmd_start(message: types.Message, state: FSMContext, bot: Bot):
     await state.clear()
     args = (message.text or "").split(maxsplit=1)
     ref = None
-    if len(args) > 1 and args[1].isdigit():
+    if (len(args) > 1 and args[0].split("@")[0] == "/start"
+            and args[1].isascii() and args[1].isdigit() and len(args[1]) <= 16):
         ref = int(args[1])
-        if ref == message.from_user.id:
+        if not 0 < ref < 2**52 or ref == message.from_user.id:
             ref = None
     uid = message.from_user.id
     is_new = await db.add_user(uid, message.from_user.username, message.from_user.first_name, ref)
@@ -73,20 +74,7 @@ async def cmd_start(message: types.Message, state: FSMContext, bot: Bot):
 
 @router.message(Command("menu"))
 async def cmd_menu(message: types.Message, state: FSMContext, bot: Bot):
-    await state.clear()
-    if not is_admin(message.from_user.id):
-        if not await check_subscription(bot, message.from_user.id):
-            await message.answer(subscribe_text(), reply_markup=subscribe_kb())
-            return
-    banner = await db.get_setting("banner")
-    kb = main_menu(is_admin(message.from_user.id))
-    try:
-        if banner:
-            await message.answer_photo(banner, caption=START_TEXT, reply_markup=kb)
-        else:
-            await message.answer(START_TEXT, reply_markup=kb)
-    except Exception:
-        pass
+    await cmd_start(message, state, bot)
 
 
 @router.callback_query(F.data == "check_sub")
@@ -102,6 +90,9 @@ async def cb_check_sub(call: types.CallbackQuery, bot: Bot):
 @router.callback_query(F.data == "main")
 async def cb_main(call: types.CallbackQuery, state: FSMContext, bot: Bot):
     await state.clear()
+    user = call.from_user
+    if not await db.get_user(user.id):
+        await db.add_user(user.id, user.username, user.first_name)
     if not is_admin(call.from_user.id) and not await check_subscription(bot, call.from_user.id):
         await edit_or_answer(call, subscribe_text(), subscribe_kb())
         await call.answer()
@@ -119,16 +110,19 @@ async def cb_rules(call: types.CallbackQuery):
 
 @router.callback_query(F.data == "support")
 async def cb_support(call: types.CallbackQuery):
-    b = InlineKeyboardBuilder()
-    b.button(text="Написать в поддержку", callback_data="support_ticket")
-    b.button(text="Открыть контакт", url=f"https://t.me/{config.SUPPORT_USERNAME.lstrip('@')}")
-    b.button(text="Назад", callback_data="main")
-    b.adjust(1)
+    await edit_or_answer(call, support_text(), support_menu(), preview_off=True)
+    await call.answer()
+
+
+@router.callback_query(F.data == "support_privacy")
+async def cb_privacy(call: types.CallbackQuery):
     await edit_or_answer(
         call,
-        support_text() + "\nИли отправь обращение прямо здесь — оно попадёт администратору.",
-        b.as_markup(),
-        preview_off=True,
+        "<b>Как защитить данные</b>\n\n"
+        "В обращении достаточно описать проблему. Текст сохраняется в базе и виден администраторам.\n\n"
+        "Не пересылай пароли, коды из SMS, файлы сессий и банковские реквизиты. "
+        "Если кто-то просит код входа, прекрати переписку.",
+        back_menu("support"),
     )
     await call.answer()
 
@@ -136,30 +130,36 @@ async def cb_support(call: types.CallbackQuery):
 @router.callback_query(F.data == "support_ticket")
 async def support_ticket_start(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(SupportState.message)
-    await call.message.answer("Опиши вопрос одним сообщением. Мы передадим его администратору.", reply_markup=back_menu())
+    await edit_or_answer(call, "<b>Новое обращение</b>\n\nНапиши вопрос одним сообщением до 3500 символов. "
+                         "Бот передаст текст администраторам. Вложения не пересылаются.",
+                         cancel_menu("support"))
     await call.answer()
 
 
 @router.message(SupportState.message)
 async def support_ticket_send(message: types.Message, state: FSMContext, bot: Bot):
     body = (message.text or message.caption or "").strip()
-    if not body:
-        await message.answer("Пожалуйста, отправь текст обращения.")
+    if body.startswith("/"):
+        await state.clear()
+        await message.answer("Ввод отменён. Команда не отправлена в поддержку.", reply_markup=support_menu())
+        return
+    if not body or not message.text:
+        await message.answer("Отправь вопрос текстом, без вложений.", reply_markup=cancel_menu("support"))
+        return
+    if len(body) > 3500:
+        await message.answer("Сократи обращение до 3500 символов. Оно пока не отправлено.",
+                             reply_markup=cancel_menu("support"))
         return
     await state.clear()
     tid = await db.create_ticket(message.from_user.id, body)
     kb = InlineKeyboardBuilder()
     kb.button(text="✏ Ответить", callback_data=f"adm_reply:{tid}")
-    await notify(
-        bot, "SUPPORT",
-        f"Новое обращение #{tid}\n{user_line(message.from_user.id, message.from_user.first_name, message.from_user.username)}\n\n{escape(body[:800])}",
-        reply_markup=kb.as_markup(),
-    )
-    await notify_admins(
+    delivered = await notify_admins(
         bot,
         f"<b>Новое обращение #{tid}</b>\nОт: <code>{message.from_user.id}</code> "
-        f"(@{message.from_user.username or '-'})\n\n{escape(body[:3500])}\n\n"
-        f"Ответить: кнопка «✏ Ответить» в теме «🎫 Поддержка» "
-        f"или <code>/reply {message.from_user.id} текст</code>",
+        f"(@{escape(message.from_user.username or '-')})\n\n{escape(body)}",
+        reply_markup=kb.as_markup(),
     )
-    await message.answer(f"Обращение #{tid} отправлено. Ожидай ответа.", reply_markup=back_menu("main"))
+    status = "отправлено администратору" if delivered else "сохранено, но уведомить администратора не удалось"
+    await notify(bot, "SUPPORT", f"Обращение #{tid} {status}.")
+    await message.answer(f"Обращение #{tid} {status}.", reply_markup=support_menu())

@@ -201,7 +201,7 @@ async def main() -> int:
     await press(USER, "my_orders")
     await press(USER, f"my_ord:{oid}")
     await press(USER, f"review:{oid}")
-    await press(USER, "review_rate:5")
+    await press(USER, f"review_rate:{oid}:5")
     await send(USER, "Отличный магазин")
     async with aiosqlite.connect(config.DB_PATH) as conn:
         async with conn.execute("SELECT rating, comment FROM reviews WHERE order_id=?", (oid,)) as cur:

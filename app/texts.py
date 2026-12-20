@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Премиум-эмодзи и тексты бота."""
+from html import escape
+
 from . import config
 
 # ============================================================
@@ -52,7 +54,7 @@ def subscribe_text() -> str:
 <tg-emoji emoji-id="{E_BELL}">🔔</tg-emoji> Чтобы пользоваться ботом,
 подпишись на наш канал:
 
-<b>{config.CHANNEL_ID}</b>
+<b>{escape(str(config.CHANNEL_ID))}</b>
 
 После подписки нажми
 <tg-emoji emoji-id="{E_CHECK}">✅</tg-emoji> <b>Проверить подписку</b>
@@ -63,15 +65,15 @@ START_TEXT = f"""<b>X CORP SHOP</b>
 ━━━━━━━━━━━━━━━━━━
 <tg-emoji emoji-id="{E_TG}">✈️</tg-emoji> <b>X CORP SHOP приветствует тебя.</b>
 
-В нашем боте ты можешь купить любые аккаунты:
-RU / USA / EU.
+В нашем боте ты можешь купить цифровые товары:
+RU / USA / EU и другие категории.
 
 <b>Оплата:</b>
 <tg-emoji emoji-id="{E_CRYPTO}">💎</tg-emoji> Крипта (CryptoBot)
 <tg-emoji emoji-id="{E_DOLLAR}">🪙</tg-emoji> Карта
 <tg-emoji emoji-id="{E_TON}">💰</tg-emoji> TON
 
-Все аккаунты без спам-блока.
+Не передавай пароли и коды входа.
 ━━━━━━━━━━━━━━━━━━
 Выбери действие ниже."""
 
@@ -81,27 +83,21 @@ def rules_text() -> str:
 ━━━━━━━━━━━━━━━━━━
 <tg-emoji emoji-id="{E_INFO}">ℹ</tg-emoji> Перед покупкой внимательно читай описание.
 <tg-emoji emoji-id="{E_CHECK}">✅</tg-emoji> Оплата фиксируется после подтверждения админом.
-<tg-emoji emoji-id="{E_QUESTION}">❓</tg-emoji> Выдача — через поддержку {config.SUPPORT_USERNAME}.
-<tg-emoji emoji-id="{E_GIFT}">🎁</tg-emoji> Замена аккаунта возможна только по гарантии.
+<tg-emoji emoji-id="{E_QUESTION}">❓</tg-emoji> По вопросам обратись в поддержку {escape(config.SUPPORT_USERNAME)}.
+<tg-emoji emoji-id="{E_GIFT}">🎁</tg-emoji> Статус обращения доступен в разделе «Поддержка».
 <tg-emoji emoji-id="{E_MONEY}">💰</tg-emoji> Возврат рассматривается индивидуально.
 <tg-emoji emoji-id="{E_CROSS}">❌</tg-emoji> Фрод и мошенничество — бан без возврата.
 ━━━━━━━━━━━━━━━━━━
-<b>Канал:</b> {config.CHANNEL_URL}
-<b>Поддержка:</b> {config.SUPPORT_USERNAME}"""
+<b>Канал:</b> {escape(config.CHANNEL_URL)}
+<b>Поддержка:</b> {escape(config.SUPPORT_USERNAME)}"""
 
 
 def support_text() -> str:
-    return f"""<b>ПОДДЕРЖКА</b>
-━━━━━━━━━━━━━━━━━━
-<tg-emoji emoji-id="{E_QUESTION}">❓</tg-emoji> Напиши нам по любым вопросам:
-- Покупка
-- Оплата
-- Выдача заказа
-- Замена аккаунта
+    return f"""<tg-emoji emoji-id="{E_QUESTION}">❓</tg-emoji> <b>Поддержка</b>
 
-<b>Контакт:</b> {config.SUPPORT_USERNAME}
-<b>Канал:</b> {config.CHANNEL_URL}
-━━━━━━━━━━━━━━━━━━"""
+Создай обращение или проверь статус предыдущего. Ответ придёт в этот чат.
+
+Не отправляй пароли, коды входа и данные карты."""
 
 
 PROMO_TEXT = f"""<b>ПРОМОКОД</b>
@@ -115,8 +111,8 @@ def profile_text(u, cnt, total):
     return f"""<b>ПРОФИЛЬ</b>
 ━━━━━━━━━━━━━━━━━━
 <tg-emoji emoji-id="{E_PROFILE}">👤</tg-emoji> <b>ID:</b> <code>{u['id']}</code>
-<tg-emoji emoji-id="{E_SPEAK}">🗣</tg-emoji> <b>Имя:</b> {u['first_name'] or '-'}
-<tg-emoji emoji-id="{E_EYE}">👁</tg-emoji> <b>Username:</b> @{u['username'] or '-'}
+<tg-emoji emoji-id="{E_SPEAK}">🗣</tg-emoji> <b>Имя:</b> {escape(u['first_name'] or '-')}
+<tg-emoji emoji-id="{E_EYE}">👁</tg-emoji> <b>Username:</b> {('@' + escape(u['username'])) if u['username'] else '—'}
 <tg-emoji emoji-id="{E_CLOCK}">⏰</tg-emoji> <b>Регистрация:</b> {u['reg_date']}
 ━━━━━━━━━━━━━━━━━━
 <tg-emoji emoji-id="{E_MONEY}">💰</tg-emoji> <b>Баланс:</b> {u['balance']:.2f} ₽

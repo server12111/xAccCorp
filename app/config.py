@@ -69,7 +69,7 @@ def _get_admin_ids():
             val = int(part)
         except ValueError:
             continue
-        if val not in ids:
+        if 0 < val < 2**52 and val not in ids:
             ids.append(val)
     return ids
 
@@ -113,6 +113,13 @@ CHANNEL_URL      = _get("CHANNEL_URL", "https://t.me/xcorpServise")
 CHANNEL_ID       = _get("CHANNEL_ID", "@xcorpServise")
 
 REFERRAL_PERCENT = _get_float("REFERRAL_PERCENT", 5.0)
+
+# Public pack used by the interface. Individual custom emoji IDs remain in
+# app.texts so Telegram clients that support them render the icons directly.
+PREMIUM_EMOJI_SET_URL = _get(
+    "PREMIUM_EMOJI_SET_URL",
+    "https://t.me/addemoji/xc1238b2b18a90_by_Emodxjojbot",
+)
 
 try:
     DATA_DIR.mkdir(parents=True, exist_ok=True)

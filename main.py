@@ -4,7 +4,7 @@ X CORP SHOP — Telegram Bot.
 
 Запуск: python main.py
 Конфигурация — в .env (см. .env.example). База данных лежит в DATA_DIR
-(по умолчанию /app/data — эта папка переживает перезапуск сервера).
+(по умолчанию data рядом с main.py).
 
 Структура:
   app/config.py    — конфиг из .env
@@ -43,9 +43,9 @@ BOT_REF = None
 async def errors_handler(event: types.ErrorEvent):
     exc = event.exception
     if isinstance(exc, (TelegramForbiddenError, TelegramBadRequest)):
-        logging.warning("Ignored: %s", exc)
+        logging.warning("Telegram отклонил запрос (%s)", type(exc).__name__)
         return True
-    logging.exception("Unhandled error: %s", exc)
+    logging.error("Ошибка обработки обновления (%s)", type(exc).__name__)
     if BOT_REF is not None:
         await notify_error(BOT_REF, exc)
     return True

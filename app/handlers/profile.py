@@ -6,7 +6,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 from .. import config, db
 from ..keyboards import back_menu, user_orders_kb
-from ..logs import esc, notify, user_line
+from ..logs import esc, notify
 from ..texts import profile_text
 from ..utils import edit_or_answer, notify_admins
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -15,6 +15,7 @@ router = Router()
 
 
 class ReviewState(StatesGroup):
+    rating = State()
     comment = State()
 
 
@@ -30,8 +31,10 @@ async def cb_profile(call: types.CallbackQuery):
     b = InlineKeyboardBuilder()
     b.button(text="Мои заказы", callback_data="my_orders")
     b.button(text="Реферальная ссылка", callback_data="ref_link")
-    b.button(text="Назад", callback_data="main")
-    b.adjust(1)
+    b.button(text="Мои обращения", callback_data="tickets:mine:0")
+    b.button(text="Поддержка", callback_data="support")
+    b.button(text="Главное меню", callback_data="main")
+    b.adjust(1, 1, 2, 1)
     await edit_or_answer(call, text, b.as_markup())
     await call.answer()
 
@@ -73,87 +76,117 @@ async def cb_my_order(call: types.CallbackQuery):
     text = (
         f"<b>ЗАКАЗ #{o['id']}</b>\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"<b>Товар:</b> {o['product_name']}\n"
+        f"<b>Товар:</b> {esc(o['product_name'])}\n"
         f"<b>Сумма:</b> {o['amount_usd']:.2f} $ / {o['amount_rub']:.2f} ₽\n"
-        f"<b>Способ оплаты:</b> {o['payment_method']}\n"
-        f"<b>Статус:</b> {o['status']}\n"
-        f"<b>Трек:</b> <code>{o['track'] or '-'}</code>\n"
-        f"<b>Дата:</b> {o['created_at']}\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"Для получения товара напиши трек в поддержку: {config.SUPPORT_USERNAME}"
+        f"<b>Способ оплаты:</b> {esc(o['payment_method'])}\n"
+        f"<b>Статус:</b> {esc(o['status'])}\n"
+        f"<b>Трек:</b> <code>{esc(o['track'] or '-')}</code>\n"
+        f"<b>Дата:</b> {esc(o['created_at'])}"
     )
     kb = InlineKeyboardBuilder()
-    if o["status"] in ("completed", "issued"):
+    if o["product_id"] and o["status"] in ("completed", "issued") and not await db.review_exists(oid):
         kb.button(text="Оставить отзыв", callback_data=f"review:{oid}")
-    kb.button(text="Назад", callback_data="my_orders")
+    kb.button(text="Поддержка", callback_data="support")
+    kb.button(text="‹ Мои заказы", callback_data="my_orders")
+    kb.button(text="Главное меню", callback_data="main")
     kb.adjust(1)
     await edit_or_answer(call, text, kb.as_markup())
     await call.answer()
 
 
 # ---------- ОТЗЫВЫ ----------
-@router.callback_query(F.data.startswith("review:"))
+@router.callback_query(F.data.regexp(r"^review:[0-9]{1,18}$"))
 async def cb_review_start(call: types.CallbackQuery, state: FSMContext):
     oid = int(call.data.split(":")[1])
     order = await db.get_order(oid)
-    if not order or order["user_id"] != call.from_user.id or order["status"] not in ("completed", "issued"):
+    if (not order or not order["product_id"] or order["user_id"] != call.from_user.id
+            or order["status"] not in ("completed", "issued")):
         await call.answer("Отзыв доступен после получения заказа", show_alert=True)
         return
     if await db.review_exists(oid):
         await call.answer("Отзыв уже оставлен", show_alert=True)
         return
-    await state.update_data(review_order_id=oid)
+    await state.set_data({"review_order_id": oid})
+    await state.set_state(ReviewState.rating)
     b = InlineKeyboardBuilder()
     for n in range(1, 6):
-        b.button(text="⭐" * n, callback_data=f"review_rate:{n}")
-    b.adjust(1)
-    await call.message.answer("Оцени покупку:", reply_markup=b.as_markup())
+        b.button(text=str(n), callback_data=f"review_rate:{oid}:{n}")
+    b.button(text="Отмена", callback_data=f"my_ord:{oid}")
+    b.button(text="Главное меню", callback_data="main")
+    b.adjust(5, 2)
+    await edit_or_answer(call, f"<b>Отзыв · #{oid}</b>\n\nВыбери оценку от 1 до 5 ⭐", b.as_markup())
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("review_rate:"))
+def _comment_buttons(oid):
+    b = InlineKeyboardBuilder()
+    b.button(text="Отправить без комментария", callback_data=f"review_skip:{oid}")
+    b.button(text="Изменить оценку", callback_data=f"review:{oid}")
+    b.button(text="Отмена", callback_data=f"my_ord:{oid}")
+    b.adjust(1, 2)
+    return b.as_markup()
+
+
+@router.callback_query(ReviewState.rating, F.data.regexp(r"^review_rate:[0-9]{1,18}:[1-5]$"))
 async def cb_review_rate(call: types.CallbackQuery, state: FSMContext):
-    rating = int(call.data.split(":")[1])
+    _, number, score = call.data.split(":")
+    rating = int(score)
     data = await state.get_data()
     oid = data.get("review_order_id")
-    order = await db.get_order(oid) if oid else None
-    if not order or order["user_id"] != call.from_user.id:
-        await call.answer("Сессия отзыва истекла", show_alert=True)
+    if oid != int(number):
+        await call.answer("Эта кнопка относится к другому отзыву.", show_alert=True)
         return
     await state.update_data(review_rating=rating)
     await state.set_state(ReviewState.comment)
-    await call.message.answer("Напиши комментарий к отзыву или отправь символ - чтобы пропустить.")
+    await edit_or_answer(call, f"<b>Отзыв · #{oid}</b>\n{'⭐' * rating}\n\n"
+                         "Напиши комментарий до 1000 символов или отправь только оценку. "
+                         "Отзыв увидят администраторы.", _comment_buttons(oid))
     await call.answer()
+
+
+@router.callback_query(ReviewState.comment, F.data.regexp(r"^review_skip:[0-9]{1,18}$"))
+async def skip_review_comment(call: types.CallbackQuery, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    if data.get("review_order_id") != int(call.data.split(":")[1]):
+        return await call.answer("Эта кнопка относится к другому отзыву.", show_alert=True)
+    await call.answer()
+    await _save_review(call.message, call.from_user, state, bot, "", data)
 
 
 @router.message(ReviewState.comment)
 async def save_review(message: types.Message, state: FSMContext, bot: Bot):
     data = await state.get_data()
-    oid = data.get("review_order_id")
-    rating = int(data.get("review_rating", 5))
-    order = await db.get_order(oid) if oid else None
-    if not order or order["user_id"] != message.from_user.id:
-        await state.clear()
-        await message.answer("Заказ не найден.")
-        return
     comment = (message.text or "").strip()
-    comment = "" if comment == "-" else comment[:1000]
-    ok = await db.add_review(message.from_user.id, oid, order["product_id"], rating, comment)
+    if not comment or len(comment) > 1000 or comment.startswith("/"):
+        await message.answer("Введи текст до 1000 символов или выбери действие.",
+                             reply_markup=_comment_buttons(data["review_order_id"]))
+        return
+    await _save_review(message, message.from_user, state, bot, "" if comment == "-" else comment, data)
+
+
+async def _save_review(message, user, state, bot, comment, data):
+    oid = data.get("review_order_id")
+    rating = data.get("review_rating")
+    order = await db.get_order(oid) if oid else None
+    if (not order or not order["product_id"] or order["user_id"] != user.id
+            or order["status"] not in ("completed", "issued") or rating not in range(1, 6)):
+        await state.clear()
+        await message.answer("Отзыв недоступен.", reply_markup=back_menu("profile"))
+        return
+    ok = await db.add_review(user.id, oid, order["product_id"], rating, comment)
     if not ok:
-        await message.answer("Отзыв по этому заказу уже существует.")
+        await message.answer("Отзыв по этому заказу уже существует.", reply_markup=back_menu("profile"))
         await state.clear()
         return
     await state.clear()
     await message.answer("Спасибо! Отзыв сохранён.", reply_markup=back_menu("profile"))
     await notify(
         bot, "REVIEW",
-        f"Новый отзыв · заказ #{oid} · {'⭐' * rating}\n"
-        f"{user_line(message.from_user.id, message.from_user.first_name, message.from_user.username)}\n"
-        f"{esc(comment) if comment else 'Без комментария'}",
+        f"Новый отзыв · заказ #{oid} · {'⭐' * rating}",
     )
     await notify_admins(
         bot,
         f"<b>Новый отзыв</b> · заказ #{oid} · {rating}/5\n"
-        f"Пользователь <code>{message.from_user.id}</code>\n"
+        f"Пользователь <code>{user.id}</code>\n"
         f"{esc(comment) if comment else 'Без комментария'}",
     )

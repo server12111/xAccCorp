@@ -174,21 +174,15 @@ async def set_var(key, raw, bot=None):
                 cid = int(raw)
             except ValueError:
                 return "ID чата — целое число (например -1001234567890)"
+            if cid > 0:
+                return "Укажи полный отрицательный ID группы или 0 для отключения"
             if bot is not None and cid:
-                found = False
-                candidates = [cid]
-                if not str(cid).startswith("-100"):
-                    candidates.append(int(f"-100{abs(cid)}"))
-                for cand in candidates:
-                    try:
-                        await bot.get_chat(cand)
-                        cid = cand
-                        found = True
-                        break
-                    except Exception:
-                        continue
-                if not found:
+                try:
+                    chat = await bot.get_chat(cid)
+                except Exception:
                     return "Бот не нашёл такой чат. Добавь бота в группу и проверь ID"
+                if chat.type not in ("group", "supergroup") or chat.id != cid:
+                    return "Укажи ID группы или супергруппы"
             raw = str(cid)
         elif kind == "topic":
             if num < 0:

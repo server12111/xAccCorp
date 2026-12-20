@@ -30,10 +30,8 @@ from app import config, db, logs  # noqa: E402
 def _chat_candidates():
     base = config.LOG_CHAT_ID
     cands = []
-    if base:
+    if base < 0:
         cands.append(("как в .env", base))
-    if base and not str(base).startswith("-100"):
-        cands.append(("с префиксом -100", int(f"-100{abs(base)}")))
     return cands
 
 

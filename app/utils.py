@@ -7,6 +7,7 @@ import time
 
 import aiohttp
 from aiogram import Bot, types
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import LinkPreviewOptions
 
 from . import config
@@ -17,9 +18,12 @@ def is_admin(uid) -> bool:
 
 
 async def notify_admins(bot: Bot, text: str, **kwargs):
-    """Отправить сообщение всем админам в ЛС (без исключений)."""
+    """True, если хотя бы один администратор получил сообщение в ЛС."""
+    delivered = False
     for uid in config.ADMIN_IDS:
-        await safe_send(bot, uid, text, **kwargs)
+        if await safe_send(bot, uid, text, **kwargs):
+            delivered = True
+    return delivered
 
 
 async def notify_admins_photo(bot: Bot, photo, caption: str = None, **kwargs):
@@ -47,22 +51,38 @@ def _style(kb, row, col, style=None, icon=None):
 
 async def edit_or_answer(call: types.CallbackQuery, text: str, kb=None,
                          photo=None, preview_off: bool = False) -> None:
-    """Правит сообщение, а если нельзя (например это фото) — шлёт новое. Не бросает исключений."""
+    """Старые кнопки убираем только после успешной замены экрана."""
     kwargs = {"reply_markup": kb}
     if preview_off:
         kwargs["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
+    message = call.message
     try:
-        if photo:
+        if photo and len(text) <= 1024:
+            await message.edit_media(
+                media=types.InputMediaPhoto(media=photo, caption=text), reply_markup=kb,
+            )
+        elif not getattr(message, "photo", None):
+            await call.message.edit_text(text, **kwargs)
+        else:
+            await message.answer(text, **kwargs)
             try:
-                await call.message.delete()
+                await message.edit_reply_markup(reply_markup=None)
             except Exception:
                 pass
-            await call.message.answer_photo(photo, caption=text, **kwargs)
-        else:
-            await call.message.edit_text(text, **kwargs)
-    except Exception:
+        return
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc).lower():
+            return
+    except Exception as exc:
+        logging.warning("Не удалось обновить экран (%s)", type(exc).__name__)
+    try:
+        await message.answer(text, **kwargs)
+    except Exception as exc:
+        logging.warning("Не удалось показать экран (%s)", type(exc).__name__)
+        return
+    if getattr(message, "reply_markup", None):
         try:
-            await call.message.answer(text, **kwargs)
+            await message.edit_reply_markup(reply_markup=None)
         except Exception:
             pass
 

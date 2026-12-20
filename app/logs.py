@@ -10,8 +10,7 @@
     каждую категорию и раскладывает события по ним.
   - Если чат не форум — события идут обычными сообщениями в чат.
 
-Группа задаётся в .env (LOG_CHAT_ID). Если передан id без префикса -100
-или группа была преобразована в супергруппу — бот чинит id сам.
+Группа задаётся полным ID. Миграцию подтверждает Telegram.
 """
 import asyncio
 import html
@@ -90,17 +89,8 @@ def user_line(uid, name=None, username=None) -> str:
 
 
 def _candidates():
-    base = config.LOG_CHAT_ID
-    cands = []
-    if base:
-        cands.append(base)
-    # Частая ситуация: скопировали id супергруппы без префикса -100.
-    if base and not str(base).startswith("-100"):
-        cands.append(int(f"-100{abs(base)}"))
-    if _state["resolved"] is not None and _state["resolved"] in cands:
-        cands.remove(_state["resolved"])
-        cands.insert(0, _state["resolved"])
-    return cands
+    # При ошибке нельзя отправлять личные данные по угаданному ID.
+    return [config.LOG_CHAT_ID] if config.LOG_CHAT_ID < 0 else []
 
 
 def _topic_name(category: str) -> str:
@@ -114,7 +104,7 @@ async def get_topic_id(bot: Bot, category: str) -> int | None:
     Ручной режим (LOG_TOPIC_ID задан) -> один топик для всего.
     Авто-режим -> топик категории из кэша/БД или создаётся, если чат форум.
     """
-    if not config.LOG_CHAT_ID:
+    if config.LOG_CHAT_ID >= 0:
         return None
     if config.LOG_TOPIC_ID:
         return config.LOG_TOPIC_ID
@@ -165,7 +155,7 @@ async def _invalidate_topic(category: str) -> None:
 async def probe_log_chat(bot: Bot) -> None:
     """Проверка лог-чата при старте: миграция группы, форум, доступность."""
     global _forum_ok
-    if not config.LOG_CHAT_ID or bot is None:
+    if config.LOG_CHAT_ID >= 0 or bot is None:
         return
     try:
         chat = await bot.get_chat(config.LOG_CHAT_ID)
@@ -220,11 +210,15 @@ async def ensure_all_topics(bot: Bot) -> None:
     """При старте создать все темы: с паузами (Telegram режет флуд создания)
     и одним повтором для неуспешных. Несоздавшиеся создадутся сами при
     первом событии своей категории."""
+    if config.LOG_CHAT_ID >= 0 or bot is None or config.LOG_TOPIC_ID or _forum_ok is False:
+        return
     pending = list(CATEGORIES)
     for round_num in (1, 2):
         failed = []
         for category in pending:
             if await get_topic_id(bot, category) is None:
+                if _forum_ok is False:
+                    return
                 failed.append(category)
             await asyncio.sleep(0.35)
         if not failed:
@@ -241,7 +235,7 @@ async def notify(bot: Bot, category: str, text: str, reply_markup=None) -> bool:
 
     Возвращает True, если сообщение реально доставлено.
     """
-    if not config.LOG_CHAT_ID or bot is None:
+    if config.LOG_CHAT_ID >= 0 or bot is None:
         return False
     if time.time() < _state["muted_until"]:
         return False
@@ -307,7 +301,7 @@ async def notify(bot: Bot, category: str, text: str, reply_markup=None) -> bool:
 
 async def notify_photo(bot: Bot, category: str, photo, caption: str, reply_markup=None) -> bool:
     """Фото с подписью в лог-группу (в свою тему). Никогда не бросает исключений."""
-    if not config.LOG_CHAT_ID or bot is None:
+    if config.LOG_CHAT_ID >= 0 or bot is None:
         return False
     if time.time() < _state["muted_until"]:
         return False
@@ -350,17 +344,15 @@ async def notify_error(bot: Bot, exc: Exception, context: str = "") -> None:
     """Лог ошибки с троттлингом одинаковых ошибок (10 минут)."""
     if bot is None:
         return
-    key = f"{type(exc).__name__}:{str(exc)[:120]}"
+    # Текст исключения и контекст могут содержать URL с токеном или личные сообщения.
+    key = type(exc).__name__
     t = time.time()
-    if t - _err_seen.get(key, 0) < 600:
+    if key in _err_seen and t - _err_seen[key] < 600:
         return
     _err_seen[key] = t
     if len(_err_seen) > 200:
         _err_seen.clear()
-    body = f"<code>{esc(f'{type(exc).__name__}: {exc}')[:900]}</code>"
-    if context:
-        body = f"Контекст: {esc(context[:200])}\n" + body
-    await notify(bot, "ERROR", body)
+    await notify(bot, "ERROR", f"Ошибка обработки · <code>{esc(key)}</code>")
 
 
 # ============================================================
@@ -380,7 +372,7 @@ async def db_diagnostics() -> str:
     async with db.connect() as conn:
         orders = (await (await conn.execute('SELECT COUNT(*) FROM orders')).fetchone())[0]
     return (
-        f"БД: <code>{esc(config.DB_PATH)}</code> ({size_kb:.0f} KB)\n"
+        f"Размер БД: {size_kb:.0f} КБ\n"
         f"Юзеров: <b>{users}</b> · Заказов: <b>{orders}</b>"
     )
 

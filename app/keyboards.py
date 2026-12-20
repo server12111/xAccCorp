@@ -53,9 +53,38 @@ def main_menu(is_admin=False):
 
 def back_menu(cb="main"):
     b = InlineKeyboardBuilder()
-    b.button(text="Назад", callback_data=cb)
+    if cb != "main":
+        b.button(text="‹ Назад", callback_data=cb)
+    b.button(text="Главное меню", callback_data="main")
     kb = b.as_markup()
     _style(kb, 0, 0, None, E_BACK)
+    return kb
+
+
+def cancel_menu(parent="main"):
+    b = InlineKeyboardBuilder()
+    b.button(text="Отменить ввод", callback_data=parent)
+    if parent != "main":
+        b.button(text="Главное меню", callback_data="main")
+    kb = b.as_markup()
+    _style(kb, 0, 0, None, E_CROSS)
+    return kb
+
+
+def support_menu():
+    b = InlineKeyboardBuilder()
+    b.button(text="Новое обращение", callback_data="support_ticket")
+    b.button(text="Мои обращения", callback_data="tickets:mine:0")
+    b.button(text="Как защитить данные", callback_data="support_privacy")
+    name = config.SUPPORT_USERNAME.lstrip("@")
+    if name.isascii() and name.replace("_", "").isalnum() and 5 <= len(name) <= 32:
+        b.button(text="Написать напрямую", url=f"https://t.me/{name}")
+    b.button(text="Главное меню", callback_data="main")
+    b.adjust(1)
+    kb = b.as_markup()
+    _style(kb, 0, 0, "primary", E_MSG)
+    _style(kb, 1, 0, None, E_FILE)
+    _style(kb, 2, 0, None, E_INFO)
     return kb
 
 
@@ -176,8 +205,9 @@ def admin_menu():
     b.button(text="Баннер", callback_data="adm:banner")
     b.button(text="Отзывы", callback_data="adm:reviews")
     b.button(text="Переменные", callback_data="adm:vars")
-    b.button(text="Назад", callback_data="main")
-    b.adjust(2, 2, 2, 2, 2, 1)
+    b.button(text="Обращения", callback_data="tickets:open:0")
+    b.button(text="Главное меню", callback_data="main")
+    b.adjust(2, 2, 2, 2, 2, 1, 1)
     kb = b.as_markup()
     _style(kb, 0, 0, "primary", E_STATS)
     _style(kb, 0, 1, "primary", E_FOLDER)
@@ -189,7 +219,8 @@ def admin_menu():
     _style(kb, 3, 1, "primary", E_PHOTO)
     _style(kb, 4, 0, "primary", E_STAR)
     _style(kb, 4, 1, "primary", E_GEAR)
-    _style(kb, 5, 0, None, E_BACK)
+    _style(kb, 5, 0, "primary", E_MSG)
+    _style(kb, 6, 0, None, E_BACK)
     return kb
 
 

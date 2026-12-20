@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Работа с SQLite (aiosqlite).
 
-Файл базы лежит в DATA_DIR (по умолчанию /app/data) — эта папка
-переживает перезапуск сервера/контейнера. Старый shop.db рядом с
+Файл базы лежит в DATA_DIR (по умолчанию data рядом с main.py).
+Старый shop.db рядом с
 main.py автоматически копируется в новую папку при первом запуске.
 """
 import shutil
@@ -127,6 +127,9 @@ async def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
         CREATE INDEX IF NOT EXISTS idx_promo_uses ON promo_uses(user_id, code);
         CREATE INDEX IF NOT EXISTS idx_users_referrer ON users(referrer_id);
+        CREATE INDEX IF NOT EXISTS idx_users_registered ON users(reg_date, id);
+        CREATE INDEX IF NOT EXISTS idx_ticket_status ON support_tickets(status, id);
+        CREATE INDEX IF NOT EXISTS idx_ticket_owner ON support_tickets(user_id, id);
         """)
         await db.commit()
 
@@ -174,8 +177,46 @@ async def set_balance(uid, val):
 
 async def ban_user(uid, s=1):
     async with connect() as db:
-        await db.execute("UPDATE users SET is_banned=? WHERE id=?", (s, uid))
+        cur = await db.execute(
+            "UPDATE users SET is_banned=? WHERE id=? AND is_banned<>?", (s, uid, s)
+        )
         await db.commit()
+        return cur.rowcount == 1
+
+
+async def _page(query, params, order, page, size):
+    """Страница и счётчик читаются из одного снимка. SQL задают только функции ниже."""
+    async with connect() as conn:
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("BEGIN")
+        async with conn.execute(f"SELECT count(*) FROM ({query})", params) as cur:
+            total = (await cur.fetchone())[0]
+        pages = max(1, (total + size - 1) // size)
+        page = max(0, min(page, pages - 1))
+        async with conn.execute(
+            f"{query} ORDER BY {order} LIMIT ? OFFSET ?", (*params, size, page * size)
+        ) as cur:
+            return await cur.fetchall(), page, pages, total
+
+
+async def users_page(page, blocked=False):
+    query = "SELECT id, username, first_name, is_banned FROM users"
+    if blocked:
+        query += " WHERE is_banned=1"
+    return await _page(query, (), "reg_date DESC, id DESC", page, 7)
+
+
+async def reviews_page(page):
+    return await _page("SELECT * FROM reviews", (), "id DESC", page, 3)
+
+
+async def tickets_page(page, *, owner=None, status=None):
+    query = "SELECT id, status, created_at FROM support_tickets"
+    if owner is not None:
+        return await _page(query + " WHERE user_id=?", (owner,), "id DESC", page, 6)
+    if status not in ("open", "answered"):
+        raise ValueError("Укажи статус обращений")
+    return await _page(query + " WHERE status=?", (status,), "id DESC", page, 6)
 
 
 async def all_users():

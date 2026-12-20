@@ -5,16 +5,15 @@
   1. Делает безопасную копию shop.db через SQLite backup API
      (можно прямо при живой записи — копия всегда консистентна).
   2. Складывает её в DATA_DIR/backups (хранятся последние BACKUP_KEEP штук).
-  3. Отправляет файл в лог-группу, в тему «🗄 Бэкапы БД»
-     (если чат — форум; иначе просто в чат).
+  3. Сообщает в лог-группу о результате без самого файла.
 """
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from aiogram import Bot
-from aiogram.types import FSInputFile
 
 from . import config, db, logs
 
@@ -26,7 +25,7 @@ def parse_hours() -> list:
     hours = []
     for part in str(config.BACKUP_HOURS).replace(";", ",").split(","):
         part = part.strip()
-        if part.isdigit():
+        if part.isascii() and part.isdigit() and len(part) <= 2:
             h = int(part)
             if 0 <= h <= 23 and h not in hours:
                 hours.append(h)
@@ -37,12 +36,19 @@ async def make_backup() -> Path:
     """Локальная копия БД + ротация старых копий. Возвращает путь к свежей."""
     backup_dir = Path(config.DATA_DIR) / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    dest = backup_dir / f"shop-{datetime.now().strftime('%Y-%m-%d_%H-%M')}.db"
-    await db.backup_to(str(dest))
+    dest = backup_dir / f"shop-{datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')}.db"
+    # Незаконченная копия не должна вытеснить рабочую при ротации.
+    temp = dest.with_suffix(".partial")
+    try:
+        await db.backup_to(str(temp))
+        temp.replace(dest)
+    finally:
+        temp.unlink(missing_ok=True)
 
     keep = max(1, int(config.BACKUP_KEEP))
-    files = sorted(backup_dir.glob("shop-*.db"))
-    for old in files[:-keep]:
+    files = sorted(p for p in backup_dir.glob("shop-*.db") if p != dest and
+                   re.fullmatch(r"shop-\d{4}-\d\d-\d\d_\d\d-\d\d(?:-\d\d_\d{6})?\.db", p.name))
+    for old in files[:max(0, len(files) - keep + 1)]:
         try:
             old.unlink()
         except OSError:
@@ -51,7 +57,7 @@ async def make_backup() -> Path:
 
 
 async def send_backup(bot: Bot) -> bool:
-    """Сделать копию и отправить её в лог-группу. Возвращает успех."""
+    """База содержит личные данные. В группу уходит только уведомление."""
     path = await make_backup()
     size_kb = path.stat().st_size / 1024
     chat = config.LOG_CHAT_ID
@@ -59,31 +65,13 @@ async def send_backup(bot: Bot) -> bool:
         log.info("Бэкап сохранён локально: %s (%.1f KB), лог-чат выключен", path.name, size_kb)
         return False
 
-    kwargs = {}
-    thread = await logs.get_topic_id(bot, "BACKUP")
-    if thread:
-        kwargs["message_thread_id"] = thread
-    try:
-        await bot.send_document(
-            chat,
-            document=FSInputFile(str(path)),
-            caption=(
-                "🗄 <b>Бэкап базы данных</b>\n"
-                f"Файл: <code>{path.name}</code>\n"
-                f"Размер: {size_kb:.1f} KB\n"
-                f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-            ),
-            **kwargs,
-        )
-        log.info("Бэкап отправлен: %s (%.1f KB)", path.name, size_kb)
-        return True
-    except Exception as e:
-        log.warning("Бэкап сохранён локально (%s), но не отправлен: %s", path.name, e)
-        return False
+    return await logs.notify(
+        bot, "BACKUP", f"Копия сохранена на сервере · {size_kb:.1f} КБ."
+    )
 
 
 async def backup_loop(bot: Bot) -> None:
-    """Ждёт ближайший час из BACKUP_HOURS и шлёт бэкап. 2+ раза в сутки."""
+    """Создаёт локальную копию в ближайший час из BACKUP_HOURS."""
     while True:
         now = datetime.now()
         targets = []

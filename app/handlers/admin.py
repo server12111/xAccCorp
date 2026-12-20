@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Админ-панель: статистика, товары, заказы, юзеры, промокоды, рассылка, баннер, отзывы."""
 import asyncio
-import aiosqlite
 from html import escape
 
 from aiogram import Bot, F, Router, types
@@ -14,7 +13,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from .. import db, logs, variables
 from ..keyboards import (
     admin_menu, admin_order_actions, admin_orders_kb, admin_product_card,
-    admin_products_kb, back_menu, variables_kb,
+    admin_products_kb, back_menu, cancel_menu, variables_kb,
 )
 from ..logs import esc, notify, user_line
 from ..utils import edit_or_answer, is_admin, safe_send, safe_send_photo
@@ -177,7 +176,7 @@ async def process_var_edit(message: types.Message, state: FSMContext, bot: Bot):
         f"✅ Сохранено (без перезапуска).\n<b>{esc(title)}</b> = <code>{esc(variables.display(key))}</code>",
         reply_markup=variables_kb(),
     )
-    await notify(bot, "ADMIN", f"Переменная {esc(key)} изменена на <code>{esc(variables.display(key))}</code>")
+    await notify(bot, "ADMIN", f"Настройка {esc(key)} изменена.")
 
 
 # ---------- СТАТИСТИКА ----------
@@ -547,7 +546,7 @@ async def cb_write(call: types.CallbackQuery, state: FSMContext):
         return
     await state.update_data(target=o["user_id"])
     await state.set_state(AdminWriteState.text)
-    await call.message.answer("Введи текст сообщения пользователю:")
+    await call.message.answer("Введи текст сообщения пользователю.", reply_markup=cancel_menu("admin"))
     await call.answer()
 
 
@@ -558,34 +557,14 @@ async def send_write(message: types.Message, state: FSMContext, bot: Bot):
     data = await state.get_data()
     await state.clear()
     try:
-        await bot.send_message(data["target"], message.text)
-        await message.answer("Отправлено.")
-        await notify(bot, "ADMIN", f"Сообщение пользователю <code>{data['target']}</code>:\n{esc(message.text or '')}")
-    except Exception as e:
-        await message.answer(f"Ошибка: {e}")
+        await bot.send_message(data["target"], message.text, parse_mode=None)
+        await message.answer("Отправлено.", reply_markup=back_menu("admin"))
+        await notify(bot, "ADMIN", "Администратор отправил личное сообщение.")
+    except Exception:
+        await message.answer("Не удалось отправить сообщение.", reply_markup=back_menu("admin"))
 
 
 # ---------- ПОЛЬЗОВАТЕЛИ ----------
-@router.callback_query(F.data == "adm:users")
-async def cb_users(call: types.CallbackQuery):
-    if not is_admin(call.from_user.id):
-        return
-    users = await db.all_users()
-    text = "<b>ПОЛЬЗОВАТЕЛИ (последние 20)</b>\n━━━━━━━━━━━━━━━━━━\n"
-    for u in users[:20]:
-        text += f"<code>{u['id']}</code> @{u['username'] or '-'} | {u['balance']:.2f} ₽\n"
-    text += (
-        "━━━━━━━━━━━━━━━━━━\n"
-        "Команды:\n"
-        "/setbal &lt;id&gt; &lt;сумма&gt;\n"
-        "/ban &lt;id&gt;\n"
-        "/unban &lt;id&gt;\n"
-        "/write &lt;id&gt; &lt;текст&gt;"
-    )
-    await edit_or_answer(call, text, back_menu("admin"))
-    await call.answer()
-
-
 @router.message(Command("setbal"))
 async def cmd_setbal(message: types.Message, bot: Bot):
     if not is_admin(message.from_user.id):
@@ -608,11 +587,13 @@ async def cmd_ban(message: types.Message, bot: Bot):
         return
     try:
         _, uid = message.text.split()
-        await db.ban_user(int(uid), 1)
+        if is_admin(int(uid)) or not await db.ban_user(int(uid), 1):
+            await message.answer("Доступ не изменён.", reply_markup=back_menu("adm:users"))
+            return
         await message.answer("Забанен")
         await notify(bot, "ADMIN", f"Пользователь <code>{uid}</code> ЗАБАНЕН")
     except Exception:
-        await message.answer("Формат: /ban <id>")
+        await message.answer("Формат: /ban ID")
 
 
 @router.message(Command("unban"))
@@ -621,11 +602,13 @@ async def cmd_unban(message: types.Message, bot: Bot):
         return
     try:
         _, uid = message.text.split()
-        await db.ban_user(int(uid), 0)
+        if not await db.ban_user(int(uid), 0):
+            await message.answer("Доступ не изменён.", reply_markup=back_menu("adm:users"))
+            return
         await message.answer("Разбанен")
         await notify(bot, "ADMIN", f"Пользователь <code>{uid}</code> РАЗБАНЕН")
     except Exception:
-        await message.answer("Формат: /unban <id>")
+        await message.answer("Формат: /unban ID")
 
 
 @router.message(Command("write"))
@@ -636,11 +619,13 @@ async def cmd_write(message: types.Message, bot: Bot):
         parts = message.text.split(maxsplit=2)
         uid = int(parts[1])
         text = parts[2]
-        await bot.send_message(uid, text)
+        if not 0 < uid < 2**52:
+            raise ValueError
+        await bot.send_message(uid, text, parse_mode=None)
         await message.answer("Отправлено")
-        await notify(bot, "ADMIN", f"Сообщение пользователю <code>{uid}</code>:\n{esc(text)}")
+        await notify(bot, "ADMIN", "Администратор отправил личное сообщение.")
     except Exception:
-        await message.answer("Формат: /write <id> <текст>")
+        await message.answer("Не удалось отправить сообщение. Формат: /write ID ТЕКСТ")
 
 
 # ---------- ПРОМОКОДЫ ----------
@@ -767,7 +752,7 @@ async def cb_banner_set(call: types.CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id):
         return
     await state.set_state(BannerState.waiting_photo)
-    await call.message.answer("Отправь фото для баннера одним сообщением:")
+    await call.message.answer("Отправь фото для баннера одним сообщением.", reply_markup=cancel_menu("adm:banner"))
     await call.answer()
 
 
@@ -786,7 +771,7 @@ async def banner_photo(message: types.Message, state: FSMContext, bot: Bot):
 async def banner_wrong(message: types.Message, state: FSMContext):
     if await _cancel_if_command(message, state):
         raise SkipHandler
-    await message.answer("Отправь именно фото.")
+    await message.answer("Отправь именно фото.", reply_markup=cancel_menu("adm:banner"))
 
 
 @router.callback_query(F.data == "adm:banner_del")
@@ -799,53 +784,33 @@ async def cb_banner_del(call: types.CallbackQuery, bot: Bot):
     await notify(bot, "ADMIN", "Баннер главной убран")
 
 
-# ---------- ОТЗЫВЫ (просмотр) ----------
-@router.callback_query(F.data == "adm:reviews")
-async def cb_admin_reviews(call: types.CallbackQuery):
-    if not is_admin(call.from_user.id):
-        return
-    async with db.connect() as conn:
-        conn.row_factory = aiosqlite.Row
-        async with conn.execute("SELECT * FROM reviews ORDER BY id DESC LIMIT 20") as cur:
-            rows = await cur.fetchall()
-    if not rows:
-        text = "<b>ОТЗЫВЫ</b>\n━━━━━━━━━━━━━━━━━━\nПока отзывов нет."
-    else:
-        text = "<b>ПОСЛЕДНИЕ ОТЗЫВЫ</b>\n━━━━━━━━━━━━━━━━━━"
-        for r in rows:
-            text += (
-                f"\n\n#{r['id']} · заказ {r['order_id']} · {'⭐' * r['rating']}\n"
-                f"ID: <code>{r['user_id']}</code>\n{r['comment'] or 'Без комментария'}"
-            )
-    await edit_or_answer(call, text, back_menu("admin"))
-    await call.answer()
-
-
-# ---------- ОТВЕТ НА ОБРАЩЕНИЕ ПРЯМО ИЗ ГРУППЫ ----------
-@router.callback_query(F.data.startswith("adm_reply:"))
+# ---------- ОТВЕТ НА ОБРАЩЕНИЕ В ЛС ----------
+@router.callback_query(F.data.regexp(r"^adm_reply:[0-9]{1,18}(?::[0-9]{1,9})?$"))
 async def cb_ticket_reply(call: types.CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id):
         await call.answer("Только для админов", show_alert=True)
         return
-    tid = int(call.data.split(":")[1])
+    _, number, *pages = call.data.split(":")
+    tid = int(number)
+    page = pages[0] if pages else "0"
     ticket = await db.get_ticket(tid)
     if not ticket:
         await call.answer("Обращение не найдено", show_alert=True)
         return
-    await state.update_data(ticket_id=tid, ticket_user=ticket["user_id"])
+    if ticket["status"] != "open":
+        await call.answer("На обращение уже ответили.", show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(ticket_id=tid, ticket_user=ticket["user_id"], ticket_page=page)
     await state.set_state(TicketReplyState.answer)
-    # В форуме отвечаем в той же теме, где нажали кнопку (иначе уйдёт в «Общий»)
-    thread = getattr(call.message, "message_thread_id", None)
-    kwargs = {"message_thread_id": thread} if thread else {}
     await call.message.answer(
         f"✏ <b>Ответ на обращение #{tid}</b>\n"
         f"Кому: <code>{ticket['user_id']}</code>\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"{esc(ticket['message'][:300])}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"Отправь ответ одним сообщением прямо сюда.\n"
-        f"(команда — отменит ввод)",
-        **kwargs,
+        "Отправь ответ одним сообщением.",
+        reply_markup=cancel_menu(f"ticket:open:{page}:{tid}"),
     )
     await call.answer()
 
@@ -857,29 +822,31 @@ async def process_ticket_reply(message: types.Message, state: FSMContext, bot: B
     if await _cancel_if_command(message, state):
         raise SkipHandler
     data = await state.get_data()
-    await state.clear()
     tid = data.get("ticket_id")
     target = data.get("ticket_user")
-    # Ответ администратора пишется в той же теме форума, где тикет
-    thread = getattr(message, "message_thread_id", None)
-    kwargs = {"message_thread_id": thread} if thread else {}
-    if not target:
-        await message.answer("Сессия истекла — нажми «✏ Ответить» на обращении заново.", **kwargs)
+    page = data.get("ticket_page", "0")
+    back = back_menu(f"tickets:open:{page}")
+    ticket = await db.get_ticket(tid) if tid else None
+    if not ticket or ticket["user_id"] != target or ticket["status"] != "open":
+        await state.clear()
+        await message.answer("Обращение закрыто или недоступно.", reply_markup=back)
         return
     body = (message.text or "").strip()
-    if not body:
-        await message.answer("Пустой ответ — нажми «✏ Ответить» и напиши текст.", **kwargs)
+    if not body or len(body) > 3500:
+        await message.answer("Введи текст ответа длиной от 1 до 3500 символов.",
+                             reply_markup=cancel_menu(f"ticket:open:{page}:{tid}"))
         return
-    await db.set_ticket_status(tid, "answered")
     delivered = await safe_send(
         bot, target,
         f"<b>Ответ поддержки</b> (обращение #{tid})\n\n{escape(body)}",
     )
-    await message.answer(
-        "✅ Ответ отправлен пользователю." if delivered else "❌ Не доставлен: пользователь не писал боту (/start).",
-        **kwargs,
-    )
-    await notify(bot, "SUPPORT", f"Ответ на обращение #{tid} отправлен пользователю <code>{target}</code>:\n{esc(body[:400])}")
+    await state.clear()
+    if not delivered:
+        await message.answer("Telegram не подтвердил доставку. Обращение осталось открытым.", reply_markup=back)
+        return
+    await db.set_ticket_status(tid, "answered")
+    await message.answer("✅ Ответ отправлен пользователю.", reply_markup=back)
+    await notify(bot, "SUPPORT", f"На обращение #{tid} отправлен ответ.")
 
 
 # ---------- ОТВЕТ ПОДДЕРЖКИ (командой) ----------
@@ -891,8 +858,10 @@ async def cmd_reply_ticket(message: types.Message, bot: Bot):
         parts = message.text.split(maxsplit=2)
         uid = int(parts[1])
         body = parts[2]
+        if not 0 < uid < 2**52:
+            raise ValueError
         await bot.send_message(uid, f"<b>Ответ поддержки</b>\n\n{escape(body)}")
         await message.answer("Ответ отправлен.")
-        await notify(bot, "SUPPORT", f"Ответ поддержки → <code>{uid}</code>:\n{esc(body[:500])}")
+        await notify(bot, "SUPPORT", "Администратор отправил ответ в личный чат.")
     except Exception:
-        await message.answer("Формат: /reply ID текст")
+        await message.answer("Не удалось отправить ответ. Формат: /reply ID текст")
